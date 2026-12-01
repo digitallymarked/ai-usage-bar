@@ -14,17 +14,27 @@ struct UsageSnapshot {
 
 enum FetchError: Error, CustomStringConvertible {
     case notSignedIn(String)
-    case refreshFailed(String)
-    case http(Int)
+    case loginExpired(String)
+    case http(Int, String?)
+    case rateLimited(TimeInterval?)
     case parse
     case network(String)
+
+    var needsSignIn: Bool {
+        switch self {
+        case .notSignedIn, .loginExpired, .http(401, _), .http(403, _): return true
+        default: return false
+        }
+    }
 
     var description: String {
         switch self {
         case .notSignedIn(let hint): return "Not signed in — \(hint)"
-        case .refreshFailed(let s): return "Token refresh failed: \(s)"
-        case .http(401), .http(403): return "Session expired — reopen the provider's app to sign in again"
-        case .http(let c): return "HTTP \(c)"
+        case .loginExpired(let hint): return hint
+        case .http(401, let d), .http(403, let d):
+            return "Session expired — sign in again" + (d.map { " (\($0))" } ?? "")
+        case .http(let c, let d): return "HTTP \(c)" + (d.map { ": \($0)" } ?? "")
+        case .rateLimited: return "Rate limited"
         case .parse: return "Unexpected response"
         case .network(let s): return s
         }
@@ -137,12 +147,38 @@ enum ISO {
     }
 }
 
+func errorDetail(_ data: Data) -> String? {
+    guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+    var parts: [String] = []
+    if let e = j["error"] as? String { parts.append(e) }
+    else if let e = j["error"] as? [String: Any] {
+        if let t = e["type"] as? String { parts.append(t) }
+        if let m = e["message"] as? String { parts.append(m) }
+    }
+    if let d = j["error_description"] as? String { parts.append(d) }
+    if parts.isEmpty, let m = j["message"] as? String { parts.append(m) }
+    let text = parts.joined(separator: " — ")
+    return text.isEmpty ? nil : String(text.prefix(120))
+}
+
+func retryAfter(_ resp: HTTPURLResponse) -> TimeInterval? {
+    guard let v = resp.value(forHTTPHeaderField: "Retry-After")?.trimmingCharacters(in: .whitespaces) else { return nil }
+    if let s = TimeInterval(v) { return max(s, 0) }
+    let f = DateFormatter()
+    f.locale = Locale(identifier: "en_US_POSIX")
+    f.timeZone = TimeZone(identifier: "GMT")
+    f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+    return f.date(from: v).map { max($0.timeIntervalSinceNow, 0) }
+}
+
 func getJSON(_ req: URLRequest) async throws -> [String: Any] {
     let data: Data, resp: URLResponse
     do { (data, resp) = try await URLSession.shared.data(for: req) }
     catch { throw FetchError.network(error.localizedDescription) }
-    let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-    guard code == 200 else { throw FetchError.http(code) }
+    let http = resp as? HTTPURLResponse
+    let code = http?.statusCode ?? 0
+    if code == 429 { throw FetchError.rateLimited(http.flatMap(retryAfter)) }
+    guard code == 200 else { throw FetchError.http(code, errorDetail(data)) }
     guard let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw FetchError.parse }
     return j
 }

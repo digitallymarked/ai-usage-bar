@@ -5,20 +5,21 @@ struct ClaudeProvider: UsageProvider {
     let name = "Claude"
     let usagePageURL = URL(string: "https://claude.ai/settings/usage")!
 
-    static let usageURL = URL(string: "https://api.anthropic.com/api/oauth/usage")!
+    static let usageURL = URL(string: ProcessInfo.processInfo.environment["AI_USAGE_BAR_CLAUDE_URL"]
+        ?? "https://api.anthropic.com/api/oauth/usage")!
 
     let planRequired = "Claude Pro, Max or Team"
     let connectNotice: String? = "macOS will ask whether AI Usage Bar may use the “Claude Code-credentials” keychain item. That is your existing Claude login. Click Always Allow so it only asks once."
 
     var reconnectAction: SetupAction? {
-        Shell.find("claude").map { _ in SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude")) }
+        Shell.find("claude").map { _ in SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude auth login")) }
     }
 
     func setupStatus() -> SetupStatus {
         if ClaudeCreds.hasLogin() { return .signedIn }
         var actions: [SetupAction] = []
         if Shell.find("claude") != nil {
-            actions.append(SetupAction(title: "Open Claude Code to sign in", kind: .runInTerminal("claude")))
+            actions.append(SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude auth login")))
         } else {
             actions.append(SetupAction(title: "Download the Claude app", kind: .openURL(URL(string: "https://claude.ai/download")!)))
             actions.append(SetupAction(title: "Install Claude Code", kind: .openURL(URL(string: "https://docs.claude.com/en/docs/claude-code/overview")!)))
@@ -31,7 +32,7 @@ struct ClaudeProvider: UsageProvider {
     }
 
     func fetch() async throws -> UsageSnapshot {
-        let token = try await ClaudeCreds.accessToken()
+        let token = try ClaudeCreds.accessToken()
         var req = URLRequest(url: Self.usageURL, timeoutInterval: 20)
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
@@ -87,82 +88,37 @@ enum ClaudeCreds {
         return (p.terminationStatus, String(data: data, encoding: .utf8) ?? "")
     }
 
-    /// True if a Claude login exists. Reads keychain metadata only (no secret, no prompt).
-    static func hasLogin() -> Bool {
-        if security(["find-generic-password", "-s", service]).0 == 0 { return true }
-        if let d = try? Data(contentsOf: fileURL),
-           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
-           let o = j["claudeAiOauth"] as? [String: Any], o["accessToken"] is String { return true }
-        return false
+    static var override: URL? {
+        ProcessInfo.processInfo.environment["AI_USAGE_BAR_CLAUDE_CREDS"].map { URL(fileURLWithPath: $0) }
     }
 
-    static func readBlob() -> [String: Any]? {
+    static func blobs() -> [[String: Any]] {
+        func parse(_ d: Data) -> [String: Any]? { try? JSONSerialization.jsonObject(with: d) as? [String: Any] }
+        if let o = override { return (try? Data(contentsOf: o)).flatMap(parse).map { [$0] } ?? [] }
+        var found: [[String: Any]] = []
         let (code, out) = security(["find-generic-password", "-s", service, "-w"])
-        if code == 0,
-           let j = try? JSONSerialization.jsonObject(with: Data(out.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) as? [String: Any] {
-            return j
-        }
-        if let d = try? Data(contentsOf: fileURL),
-           let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any] { return j }
-        return nil
+        if code == 0, let j = parse(Data(out.trimmingCharacters(in: .whitespacesAndNewlines).utf8)) { found.append(j) }
+        if let d = try? Data(contentsOf: fileURL), let j = parse(d) { found.append(j) }
+        return found
     }
 
-    static func keychainAccount() -> String {
-        let (_, out) = security(["find-generic-password", "-s", service])
-        for line in out.split(separator: "\n") where line.contains("\"acct\"") {
-            if let r = line.range(of: "=\"") { return String(line[r.upperBound...].dropLast()) }
+    static func current() -> (token: String, expiresAt: Date)? {
+        var best: (String, Date)?
+        for b in blobs() {
+            guard let o = b["claudeAiOauth"] as? [String: Any], let t = o["accessToken"] as? String, !t.isEmpty else { continue }
+            let exp = Date(timeIntervalSince1970: ((o["expiresAt"] as? NSNumber)?.doubleValue ?? 0) / 1000)
+            if best == nil || exp > best!.1 { best = (t, exp) }
         }
-        return NSUserName()
+        return best
     }
 
-    static func writeBlob(_ blob: [String: Any]) {
-        guard let d = try? JSONSerialization.data(withJSONObject: blob) else { return }
-        let hex = d.map { String(format: "%02x", $0) }.joined()
-        security(["-i"], stdin: "add-generic-password -U -a \"\(keychainAccount())\" -s \"\(service)\" -X \(hex)\n")
+    static func hasLogin() -> Bool { current() != nil }
 
-        guard FileManager.default.fileExists(atPath: fileURL.path),
-              let fd = try? Data(contentsOf: fileURL),
-              var fj = try? JSONSerialization.jsonObject(with: fd) as? [String: Any],
-              let oauth = blob["claudeAiOauth"] as? [String: Any] else { return }
-        var fo = (fj["claudeAiOauth"] as? [String: Any]) ?? [:]
-        for k in ["accessToken", "refreshToken", "expiresAt"] { fo[k] = oauth[k] }
-        fj["claudeAiOauth"] = fo
-        if let out = try? JSONSerialization.data(withJSONObject: fj) {
-            try? out.write(to: fileURL, options: .atomic)
-            chmod(fileURL.path, 0o600)
+    static func accessToken() throws -> String {
+        guard let c = current() else {
+            throw FetchError.notSignedIn("sign in to Claude Code or the Claude desktop app")
         }
-    }
-
-    static func accessToken() async throws -> String {
-        let hint = "sign in to the Claude desktop app or Claude Code"
-        guard var blob = readBlob(), var oauth = blob["claudeAiOauth"] as? [String: Any],
-              let token = oauth["accessToken"] as? String else { throw FetchError.notSignedIn(hint) }
-        let expMs = (oauth["expiresAt"] as? NSNumber)?.doubleValue ?? 0
-        if expMs / 1000 > Date().timeIntervalSince1970 + 60 { return token }
-
-        guard let refresh = oauth["refreshToken"] as? String else { throw FetchError.notSignedIn(hint) }
-        let scopes = (oauth["scopes"] as? [String]) ?? ["user:profile", "user:inference"]
-        var req = URLRequest(url: tokenURL, timeoutInterval: 30)
-        req.httpMethod = "POST"
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.httpBody = try JSONSerialization.data(withJSONObject: [
-            "grant_type": "refresh_token", "refresh_token": refresh,
-            "client_id": clientID, "scope": scopes.joined(separator: " "),
-        ])
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard code == 200,
-              let j = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let newAccess = j["access_token"] as? String else {
-            throw FetchError.refreshFailed("HTTP \(code)")
-        }
-        oauth["accessToken"] = newAccess
-        if let r = j["refresh_token"] as? String { oauth["refreshToken"] = r }
-        if let e = (j["expires_in"] as? NSNumber)?.doubleValue {
-            oauth["expiresAt"] = Int64((Date().timeIntervalSince1970 + e) * 1000)
-        }
-        blob["claudeAiOauth"] = oauth
-        writeBlob(blob)
-        return newAccess
+        if c.expiresAt.timeIntervalSinceNow > 30 { return c.token }
+        throw FetchError.loginExpired("Claude login expired — sign in again")
     }
 }

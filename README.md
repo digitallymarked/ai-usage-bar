@@ -30,7 +30,7 @@ Both use the same undocumented endpoints the official apps use for their own usa
 
 ### How credentials are handled
 
-- **Claude:** reads the OAuth login from the macOS keychain (`Claude Code-credentials`, via `/usr/bin/security`) or `~/.claude/.credentials.json`. If the access token has expired it refreshes it and writes the new tokens back to both places, so Claude stays signed in.
+- **Claude:** reads the OAuth login from the macOS keychain (`Claude Code-credentials`, via `/usr/bin/security`) and `~/.claude/.credentials.json`, using whichever copy expires later, and re-reads it on every fetch. It never refreshes the token itself: refresh tokens rotate, so doing it here races Claude Code and the Claude app and can sign them out. If the access token has expired or the login is gone, the menu offers **Sign in again…**, which runs `claude auth login` in Terminal; the next fetch picks up the new token automatically.
 - **Codex:** reads `$CODEX_HOME/auth.json` (default `~/.codex`). It never refreshes tokens; run `codex` once if the session has expired.
 
 Tokens are only sent to the provider's own API. Nothing else leaves your Mac.
@@ -52,7 +52,11 @@ This builds `~/Applications/AIUsageBar.app` and adds a LaunchAgent so it starts 
 ./install.sh --uninstall   # remove app and login item
 ```
 
-It refreshes every 2 minutes, when you open the menu, and after the Mac wakes.
+It refreshes every 5 minutes, when you open the menu (only if the data is older than 5 minutes, or sign-in is needed), and after the Mac wakes.
+
+If a provider answers HTTP 429 the bar honours `Retry-After` (otherwise backs off 2, 4, 8… minutes, capped at 30), keeps showing the last good numbers with a quiet “Rate limited — retrying in Xm” line, pauses every automatic and manual refresh until the wait is over, and remembers the wait across restarts. Failures show the HTTP code and the server's error reason, never token values. When sign-in is needed the menu shows a **Sign in again…** item that opens Terminal.
+
+Tests: `tests/test_codex.sh` and `tests/test_rate_limit_and_signin.sh` (local mock server; the latter also renders menu states with `--simulate <provider> <png> <steps>`, which needs `AI_USAGE_BAR_DEFAULTS_SUITE` set).
 
 ### First run
 
