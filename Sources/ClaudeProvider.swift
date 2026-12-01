@@ -12,14 +12,14 @@ struct ClaudeProvider: UsageProvider {
     let connectNotice: String? = "macOS will ask whether AI Usage Bar may use the “Claude Code-credentials” keychain item. That is your existing Claude login. Click Always Allow so it only asks once."
 
     var reconnectAction: SetupAction? {
-        Shell.find("claude").map { _ in SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude")) }
+        Shell.find("claude").map { _ in SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude auth login")) }
     }
 
     func setupStatus() -> SetupStatus {
         if ClaudeCreds.hasLogin() { return .signedIn }
         var actions: [SetupAction] = []
         if Shell.find("claude") != nil {
-            actions.append(SetupAction(title: "Open Claude Code to sign in", kind: .runInTerminal("claude")))
+            actions.append(SetupAction(title: "Sign in with Claude Code", kind: .runInTerminal("claude auth login")))
         } else {
             actions.append(SetupAction(title: "Download the Claude app", kind: .openURL(URL(string: "https://claude.ai/download")!)))
             actions.append(SetupAction(title: "Install Claude Code", kind: .openURL(URL(string: "https://docs.claude.com/en/docs/claude-code/overview")!)))
@@ -119,6 +119,6 @@ enum ClaudeCreds {
             throw FetchError.notSignedIn("sign in to Claude Code or the Claude desktop app")
         }
         if c.expiresAt.timeIntervalSinceNow > 30 { return c.token }
-        throw FetchError.loginExpired("Claude login expired — open Claude Code to refresh it")
+        throw FetchError.loginExpired("Claude login expired — sign in again")
     }
 }

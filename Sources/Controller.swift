@@ -113,7 +113,6 @@ final class UsageController {
 
     var signInTitle: String? {
         guard let e = error, e.needsSignIn, backoffRemaining == nil else { return nil }
-        if case .loginExpired = e { return "Open Claude Code to refresh login…" }
         return "Sign in again…"
     }
 

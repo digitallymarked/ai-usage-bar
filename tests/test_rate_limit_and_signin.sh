@@ -52,7 +52,7 @@ echo "== 4. expired token: no network, sign-in item, recovery after re-login"
 reset; claude_creds good-token -600 $W/claude.json; claude_creds good-token 3600 $W/valid.json
 OUT=$(build/AIUsageBar --simulate claude "$OUT_DIR/state-expired.png" "fetch,timer,menu,now"); echo "$OUT"
 eq "$(count good-token)" 0 "usage hits while expired (no token endpoint, no usage call)"
-expect "Claude login expired — open Claude Code to refresh it"; expect "Open Claude Code to refresh login…"; expect "Refresh now"
+expect "Claude login expired — sign in again"; expect "Sign in again…"; expect "Refresh now"
 OUT=$(build/AIUsageBar --simulate claude "$OUT_DIR/state-recovered.png" "fetch,copy:$W/valid.json:$W/claude.json,menu"); echo "$OUT"
 eq "$(count good-token)" 1 "usage hits after creds became valid"
 expect "menu: attempted=true percent=63 status=ok"

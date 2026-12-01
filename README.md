@@ -30,7 +30,7 @@ Both use the same undocumented endpoints the official apps use for their own usa
 
 ### How credentials are handled
 
-- **Claude:** reads the OAuth login from the macOS keychain (`Claude Code-credentials`, via `/usr/bin/security`) and `~/.claude/.credentials.json`, using whichever copy expires later, and re-reads it on every fetch. It never refreshes the token itself: refresh tokens rotate, so doing it here races Claude Code and the Claude app and can sign them out. If the access token has expired the menu offers **Open Claude Code to refresh login…**; the next fetch picks up the new token automatically.
+- **Claude:** reads the OAuth login from the macOS keychain (`Claude Code-credentials`, via `/usr/bin/security`) and `~/.claude/.credentials.json`, using whichever copy expires later, and re-reads it on every fetch. It never refreshes the token itself: refresh tokens rotate, so doing it here races Claude Code and the Claude app and can sign them out. If the access token has expired or the login is gone, the menu offers **Sign in again…**, which runs `claude auth login` in Terminal; the next fetch picks up the new token automatically.
 - **Codex:** reads `$CODEX_HOME/auth.json` (default `~/.codex`). It never refreshes tokens; run `codex` once if the session has expired.
 
 Tokens are only sent to the provider's own API. Nothing else leaves your Mac.
