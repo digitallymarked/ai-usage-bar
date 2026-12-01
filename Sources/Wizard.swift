@@ -316,11 +316,11 @@ final class WizardController: NSObject, NSWindowDelegate {
     private func failed(_ p: UsageProvider, _ error: Error) {
         let hint: String
         switch error as? FetchError {
-        case .notSignedIn?, .http(401)?, .http(403)?, .refreshFailed?:
+        case .notSignedIn?, .loginExpired?, .http(401, _)?, .http(403, _)?:
             hint = "Your \(p.name) session needs signing in again. Sign in, then try again."
         case .network?:
             hint = "The bar couldn't reach \(p.name). Check your internet connection, then try again."
-        case .http(429)?:
+        case .rateLimited?:
             hint = "\(p.name) is rate-limiting the bar right now. Wait a minute, then try again."
         default:
             hint = "\(p.name) answered in a way the bar doesn't understand. Try again; if it keeps happening, the provider may have changed its API."
